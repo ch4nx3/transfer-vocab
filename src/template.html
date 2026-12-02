@@ -192,6 +192,8 @@ u{text-decoration-thickness:1px;text-underline-offset:2px}
 <div class="toast" id="toast"></div>
 <script id="DATA" type="application/json">__DATA__</script>
 <script>
+__SYNC__</script>
+<script>
 "use strict";
 const D = JSON.parse(document.getElementById('DATA').textContent);
 const EX = {}; D.exams.forEach(e => { EX[e.id] = e; e.qmap = {}; e.questions.forEach(q => e.qmap[q.no] = q); e.pmap = {}; e.passages.forEach(p => e.pmap[p.id] = p); });
@@ -241,10 +243,13 @@ const LS = {
   set(k, v) { try { localStorage.setItem('ssh2:' + k, JSON.stringify(v)); } catch (e) {} }
 };
 let QS = LS.get('qs', {});        // "eid:no" -> {sel, ok, t}
+let HIST = LS.get('hist', {});    // same shape as QS, but kept when a question is retried: solved at least once
+let REDO = LS.get('redo', {});    // "eid:no" -> when a retry was started on this device
 let VOC = LS.get('voc', {});      // lemma -> entry
 let SESS = LS.get('sess', {});    // sessionKey -> session
 let SET = Object.assign({ fs: 17, hideOnTap: false, showKnown: true, showKo: true }, LS.get('set', {}));
-const save = () => { LS.set('qs', QS); LS.set('voc', VOC); LS.set('sess', SESS); LS.set('set', SET); };
+const save = () => { Sync.normQ(QS, HIST); LS.set('hist', HIST); LS.set('redo', REDO); LS.set('qs', QS); LS.set('voc', VOC); LS.set('sess', SESS); LS.set('set', SET); Sync.touch(); };
+const redo = k => { REDO[k] = Date.now(); delete QS[k]; };
 document.documentElement.style.setProperty('--fs', SET.fs + 'px');
 
 /* ---------- helpers ---------- */
@@ -270,18 +275,20 @@ function rich(text) {
 }
 function examLabel(e) { return `${e.year} ${e.school}`; }
 const dn = (e, no) => (e.qmap[no] && e.qmap[no].paper_no) || no;   // number as printed on the paper
-function shortSrc(eid, no) { const e = EX[eid]; return `${e.year} ${e.school.replace('대', '')} ${dn(e, no)}번`; }
+function shortSrc(eid, no) { const e = EX[eid]; if (!e) return ''; return `${e.year} ${e.school.replace('대', '')} ${dn(e, no)}번`; }
 
 /* ---------- vocabulary (spaced repetition) ---------- */
 function addWord(lemma, g, ctx) {
   let v = VOC[lemma];
   if (!v) { v = VOC[lemma] = { lemma, ko: g ? g.ko : '', pos: g ? g.pos : '', lv: g ? g.lv : 0, box: 0, due: Date.now(), added: Date.now(), looks: 0, lapses: 0, ctx: [] }; }
+  v.u = Date.now();
   if (ctx && ctx.s && !v.ctx.some(c => c.s === ctx.s)) { v.ctx.unshift(ctx); v.ctx = v.ctx.slice(0, 4); }
   return v;
 }
-function removeWord(lemma) { delete VOC[lemma]; }
+function removeWord(lemma) { delete VOC[lemma]; Sync.forget('w', lemma); }
 function dueList() { const now = Date.now(); return Object.values(VOC).filter(v => v.box < 7 && v.due <= now).sort((a, b) => a.due - b.due); }
 function gradeWord(v, r) {   // r: 0 몰랐음, 1 헷갈림, 2 알았음
+  v.u = Date.now();
   if (r === 0) { v.box = 0; v.lapses++; v.due = Date.now(); }
   else if (r === 1) { v.box = Math.max(1, v.box); v.due = Date.now() + DAY; }
   else { v.box = Math.min(7, v.box + 1); v.due = Date.now() + (v.box >= 7 ? 3650 : BOX_DAYS[v.box]) * DAY; }
@@ -314,9 +321,9 @@ function go(view, arg) {
 }
 
 /* ---------- HOME ---------- */
-function examStats(e) {
+function examStats(e, src = QS) {
   let done = 0, ok = 0;
-  e.questions.forEach(q => { const st = qState(e.id, q.no); if (st && st.ok != null) { done++; if (st.ok) ok++; } });
+  e.questions.forEach(q => { const st = src[key(e.id, q.no)]; if (st && st.ok != null) { done++; if (st.ok) ok++; } });
   return { done, ok, n: e.questions.length };
 }
 function renderHome() {
@@ -329,13 +336,13 @@ function renderHome() {
     if (!list.length) return;
     h += `<div class="sec">${sc}학교</div>`;
     list.forEach(e => {
-      const st = examStats(e), pct = st.n ? Math.round(st.done / st.n * 100) : 0;
+      const st = examStats(e, HIST), pct = st.n ? Math.round(st.done / st.n * 100) : 0;
       const sess = SESS[e.id];
       const right = st.done ? `${st.ok}/${st.done} 정답` : (sess ? '풀이 중' : '');
       h += `<button class="row" data-act="start" data-eid="${e.id}"><div class="l"><b>${e.year}학년도</b> <span class="small muted">${esc(e.title.replace(/^\d+학년도\s*/, '').replace(e.school + '학교', '').trim())}</span><span class="s">${st.n}문항${e.minutes ? ' · ' + e.minutes + '분' : ''}${sess && !sess.done ? ` · ${sess.idx + 1}번까지 진행` : ''}</span><div class="bar"><i style="width:${pct}%"></i></div></div><div class="r">${right}</div><div class="arr">›</div></button>`;
     });
   });
-  const wrongN = Object.entries(QS).filter(([k, v]) => v.ok === false && EX[k.split(':')[0]]).length;
+  const wrongN = Object.entries(HIST).filter(([k, v]) => v.ok === false && EX[k.split(':')[0]]).length;
   const synN = synonymRefs().length;
   h += `<div class="sec">모아 풀기</div>
     <button class="row" data-act="mix" data-mix="wrong"><div class="l"><b>틀린 문제 다시 풀기</b><span class="s">전 시험 오답 ${wrongN}문항 · 섞어서</span></div><div class="arr">›</div></button>
@@ -344,8 +351,8 @@ function renderHome() {
     <button class="row" data-act="words"><div class="l"><b>내 단어장</b><span class="s">${total}개 · 체크한 단어 전체 텍스트로 복사</span></div><div class="arr">›</div></button>
     <button class="row" data-act="settings"><div class="l"><b>설정</b><span class="s">글자 크기 · 풀 때 뜻 숨기기 · 초기화</span></div><div class="arr">›</div></button>
     <a class="row" href="vocab.html" style="text-decoration:none"><div class="l"><b>편입 단어 시험지 →</b><span class="s">여기서 체크한 단어도 그곳에서 따로 테스트할 수 있어요</span></div><div class="arr">›</div></a>
-    <p class="small muted ko" style="text-align:center;margin:28px 0 40px">학습 기록은 이 기기의 브라우저에만 저장됩니다.</p></div>`;
-  $('#app').innerHTML = h;
+    ${Sync.row()}<div style="height:40px"></div></div>`;
+  $('#app').innerHTML = h; Sync.home();
 }
 function synonymRefs() {
   const out = [];
@@ -358,11 +365,11 @@ function synonymRefs() {
 function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
 function startMix(kind) {
   let refs = kind === 'wrong'
-    ? Object.entries(QS).filter(([k, v]) => v.ok === false).map(([k]) => { const [e, n] = k.split(':'); return [e, +n]; }).filter(([e]) => EX[e])
+    ? Object.entries(HIST).filter(([k, v]) => v.ok === false).map(([k]) => { const [e, n] = k.split(':'); return [e, +n]; }).filter(([e]) => EX[e])
     : synonymRefs();
   if (!refs.length) { toast(kind === 'wrong' ? '아직 틀린 문제가 없어요' : '문항이 없어요'); return; }
   refs = shuffle(refs.slice());
-  if (kind === 'wrong') refs.forEach(([e, n]) => { const st = QS[key(e, n)]; if (st) { delete st.ok; delete st.sel; } });
+  if (kind === 'wrong') refs.forEach(([e, n]) => redo(key(e, n)));
   S = { key: 'mix', title: kind === 'wrong' ? '오답 다시 풀기' : '어휘 문제 모아풀기', refs, idx: 0, mode: 'practice', draft: {}, start: Date.now() };
   SESS.mix = S; save(); VIEW = 'q'; renderQ();
 }
@@ -402,7 +409,7 @@ function beginExam(eid, mode, resume) {
   const e = EX[eid];
   if (resume && SESS[eid]) { S = SESS[eid]; }
   else {
-    e.questions.forEach(q => delete QS[key(eid, q.no)]);
+    e.questions.forEach(q => redo(key(eid, q.no)));
     S = { key: eid, title: examLabel(e), refs: e.questions.map(q => [eid, q.no]), idx: 0, mode, draft: {}, start: Date.now(), limit: mode === 'exam' && e.minutes ? e.minutes * 60e3 : 0 };
     SESS[eid] = S;
   }
@@ -785,7 +792,7 @@ document.addEventListener('click', ev => {
       beginExam(d.eid, startMode, false); break;
     case 'pick': practiceAt(d.eid, +d.i); break;
     case 'retry': {   // clear just this question and solve it again
-      const k = key(...S.refs[S.idx]); delete QS[k]; save(); S._scroll = 'keep'; renderQ(); break;
+      const k = key(...S.refs[S.idx]); redo(k); save(); S._scroll = 'keep'; renderQ(); break;
     }
     case 'resume': beginExam(d.eid, null, true); break;
     case 'browse': browseExam(d.eid); break;
@@ -838,8 +845,8 @@ document.addEventListener('click', ev => {
     case 'settings': go('settings'); break;
     case 'sw': SET[d.k] = !SET[d.k]; save(); renderSettings(); break;
     case 'fs': SET.fs = Math.min(22, Math.max(14, SET.fs + +d.d)); document.documentElement.style.setProperty('--fs', SET.fs + 'px'); save(); renderSettings(); break;
-    case 'resetq': if (confirm('모든 풀이·채점 기록을 지울까요?')) { QS = {}; SESS = {}; save(); toast('초기화했어요'); } break;
-    case 'resetv': if (confirm('단어장과 복습 기록을 모두 지울까요?')) { VOC = {}; save(); toast('초기화했어요'); } break;
+    case 'resetq': if (confirm('모든 풀이·채점 기록을 지울까요?' + (Sync.on() ? ' 연결된 모든 기기에서 지워져요.' : ''))) { QS = {}; SESS = {}; HIST = {}; REDO = {}; Sync.forget('q'); save(); toast('초기화했어요'); } break;
+    case 'resetv': if (confirm('단어장과 복습 기록을 모두 지울까요?' + (Sync.on() ? ' 연결된 모든 기기에서 지워져요.' : ''))) { VOC = {}; Sync.forget('w', '*'); save(); toast('초기화했어요'); } break;
   }
 });
 // long-press a word inside a choice (before grading) → look it up
@@ -862,7 +869,15 @@ document.addEventListener('touchend', ev => {
 window.addEventListener('scroll', () => { if (popEl) closePop(); }, { passive: true });
 window.addEventListener('pagehide', save);
 
+const openSync = location.hash === '#sync';
 go('home');
+Sync.init({
+  save, canApply: () => VIEW === 'home',
+  reload() { QS = LS.get('qs', {}); HIST = LS.get('hist', {}); REDO = LS.get('redo', {}); VOC = LS.get('voc', {}); const y = window.scrollY; renderHome(); window.scrollTo(0, y); },
+  // same word saved under different forms on different devices -> one glossary headword
+  canon(l) { const own = Object.prototype.hasOwnProperty.call(GF, l) && GF[l]; const ent = own || lookup(l); return ent && ent.lemma ? ent : { lemma: l.trim().toLowerCase() }; }
+});
+if (openSync) Sync.panel();
 </script>
 </body>
 </html>

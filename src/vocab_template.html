@@ -193,6 +193,8 @@ hr.t{border:0;border-top:1px solid var(--rule);margin:14px 0}
 <div class="toast" id="toast"></div>
 <script id="DATA" type="application/json">__DATA__</script>
 <script>
+__SYNC__</script>
+<script>
 "use strict";
 /* ============ data ============ */
 const RAW = JSON.parse(document.getElementById('DATA').textContent);
@@ -215,7 +217,8 @@ let ST = Object.assign({ days: {}, pool: [], words: {}, day: 1 }, LS.get('st', {
 // ST.words[w] = {r: right, x: wrong, star, last, m: mastered}
 // ST.days[curKey][day] = {done, best, last, n}
 // ST.pool = cascading unmastered words (by headword) carried to the next day
-const save = () => { LS.set('st', ST); LS.set('set', SET); };
+const save = () => { Sync.normSt(ST, SET); LS.set('st', ST); LS.set('set', SET); Sync.touch(); };
+Sync.normSt(ST, SET);
 document.documentElement.style.setProperty('--fs', '17px');
 
 /* ============ helpers ============ */
@@ -266,7 +269,7 @@ function importChecked() {
     if (w.adhoc || ST.imp[w.w]) return;
     ST.imp[w.w] = 1;
     const s = ST.words[w.w];
-    if (!(s && s.m) && !ST.pool.includes(w.w)) { ST.pool.push(w.w); n++; }
+    if (!(s && s.m) && !ST.pool.includes(w.w)) { ST.pool.push(w.w); ST.pt[w.w] = { i: 1, t: 1 }; n++; }   // t 1: an answer given on another device outranks this import
   });
   if (n) { save(); setTimeout(() => toast(`시험지에서 체크한 단어 ${n}개를 누적 복습에 넣었어요`), 300); }
 }
@@ -381,8 +384,8 @@ function renderHome() {
     <button class="row" data-act="list"><div class="l"><b>단어 찾기 · 전체 목록</b><span class="s">검색, 일차별 보기, 뜻 가리고 훑기</span></div><div class="arr">›</div></button>
     <button class="row" data-act="settings"><div class="l"><b>설정</b><span class="s">하루 단어 수 · 시험 방식 · 소리 · 초기화</span></div><div class="arr">›</div></button>
     <a class="row" href="exam.html" style="text-decoration:none"><div class="l"><b>기출 시험지 풀기 →</b><span class="s">서성한 2023–2025 · 중앙대 2023–2026 기출을 한 문제씩</span></div><div class="arr">›</div></a>
-    <p class="small muted ko" style="text-align:center;margin:26px 0 40px">학습 기록은 이 기기의 브라우저에만 저장됩니다.</p></div>`;
-  $('#app').innerHTML = h;
+    ${Sync.row()}<div style="height:40px"></div></div>`;
+  $('#app').innerHTML = h; Sync.home();
   const on = document.querySelector('.day.on'); if (on) on.scrollIntoView({ inline: 'center', block: 'nearest' });
 }
 
@@ -715,7 +718,7 @@ document.addEventListener('click', ev => {
     case 'cnext': cardMove(1); break;
     case 'cprev': cardMove(-1); break;
     case 'shuffle': CS.order = shuffle(CS.order); CS.idx = 0; CS.shown = !SET.hideM; renderCards(); toast('섞었어요'); break;
-    case 'star': { const w = CS.deck.words[CS.order[CS.idx]].w.w; const s = ws(w); s.star = !s.star; save(); renderCards(); break; }
+    case 'star': { const w = CS.deck.words[CS.order[CS.idx]].w.w; const s = ws(w); s.star = !s.star; s.sta = Date.now(); save(); renderCards(); break; }
     case 'speak': { const w = VIEW === 'cards' ? CS.deck.words[CS.order[CS.idx]].w : TS && TS.items[TS.idx].w; if (w) speak(w.w); break; }
     case 'submit': submitAns(($('#ans') || {}).value); break;
     case 'skip': { const it = TS.items[TS.idx]; if (it.res == null) { if (SET.type === 'type') submitAns(''); else { it.ans = ''; it.res = false; it.skip = true; record(it); beep(false); renderTest(); } } break; }
@@ -740,7 +743,7 @@ document.addEventListener('click', ev => {
     case 'settings': go('settings'); break;
     case 'sw': SET[d.k] = !SET[d.k]; save(); renderSettings(); break;
     case 'pick': { const v = isNaN(+d.v) ? d.v : +d.v; if (d.k === 'size' && v !== SET.size) ST.day = Math.floor(((ST.day || 1) - 1) * SET.size / v) + 1; SET[d.k] = v; save(); renderSettings(); break; }   // keep the current word position when days are repartitioned
-    case 'resetall': if (confirm('모든 학습 기록을 지울까요?')) { ST = { days: {}, pool: [], words: {}, day: 1 }; save(); toast('초기화했어요'); } break;
+    case 'resetall': if (confirm('모든 학습 기록을 지울까요?' + (Sync.on() ? ' 연결된 모든 기기에서 지워져요.' : ''))) { ST = { days: {}, pool: [], words: {}, day: 1, ep: Sync.on() ? Date.now() : ST.ep || 0 }; save(); toast('초기화했어요'); } break;
   }
 });
 // swipe on flashcards
@@ -750,6 +753,10 @@ document.addEventListener('touchend', e => { if (!sw0) return; const t = e.chang
 window.addEventListener('pagehide', save);
 importChecked();
 go('home');
+Sync.init({
+  save, canApply: () => VIEW === 'home',
+  reload() { ST = Object.assign({ days: {}, pool: [], words: {}, day: 1 }, LS.get('st', {})); Object.assign(SET, LS.get('set', {})); Sync.normSt(ST, SET); importChecked(); const y = window.scrollY; renderHome(); window.scrollTo(0, y); }
+});
 </script>
 </body>
 </html>

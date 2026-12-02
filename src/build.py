@@ -46,7 +46,7 @@ def main():
 
     data = {'exams': exams, 'occ': occ}
     payload = json.dumps(data, ensure_ascii=False, separators=(',', ':')).replace('</', '<\\/')
-    html = (ROOT / 'src' / 'template.html').read_text().replace('__DATA__', payload)
+    html = (ROOT / 'src' / 'template.html').read_text().replace('__SYNC__', (ROOT / 'src' / 'sync.js').read_text()).replace('__DATA__', payload)
     (ROOT / 'exam.html').write_text(html)
     nq = sum(len(e['questions']) for e in exams)
     print(f"exam.html: {len(exams)} exams, {nq} questions, {len(occ)} lemmas, {len(html) // 1024} KB")
